@@ -1,0 +1,82 @@
+<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AR Tablero</title>
+<link rel="manifest" href="manifest.json"><meta name="theme-color" content="#0000ff">
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px Arial,sans-serif;background:#f3f5fa;color:#111}
+header{background:#0000ff;color:#fff;padding:12px 14px;font-weight:bold;font-size:17px}
+.v{display:none;padding:12px}.v.on{display:block}
+button,.btn{background:#0000ff;color:#fff;border:0;border-radius:8px;padding:10px 12px;margin:3px 2px;font:inherit;display:inline-block}
+button.g{background:#666}button.o{background:#F28C28}button.r{background:#c0392b}
+.card{background:#fff;border-radius:10px;padding:10px;margin:8px 0;box-shadow:0 1px 3px #0003}
+#pic{position:relative;display:inline-block;max-width:100%}#pic img{max-width:100%;display:block}
+.m{position:absolute;width:26px;height:26px;margin:-13px;border-radius:50%;color:#fff;text-align:center;line-height:26px;font-weight:bold;border:2px solid #fff}
+input,textarea{width:100%;padding:8px;margin:3px 0;font:inherit}
+#ar{position:fixed;inset:0;z-index:5;background:#000}#ar a-scene{position:absolute;inset:0}
+#top{position:fixed;top:8px;left:8px;z-index:9;display:none}
+#ficha,#frm{position:fixed;inset:auto 0 0 0;z-index:20;background:#fff;padding:14px;border-radius:16px 16px 0 0;box-shadow:0 -3px 12px #0006;max-height:80%;overflow:auto;display:none}
+#msg{position:fixed;top:0;left:0;right:0;z-index:30;background:#F28C28;color:#fff;text-align:center;padding:6px;display:none}
+#rep{display:none}@media print{body>*:not(#rep){display:none!important}#rep{display:block}table{border-collapse:collapse;width:100%}td,th{border:1px solid #000;padding:4px;font-size:11px}}
+</style>
+<script src="https://aframe.io/releases/1.5.0/aframe.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mind-ar@1.2.5/dist/mindar-image.prod.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mind-ar@1.2.5/dist/mindar-image-aframe.prod.js"></script>
+</head><body>
+<div id="msg"></div><header>AR Tablero – información técnica</header>
+<div id="list" class="v on"><label class="btn">+ Nuevo tablero (foto)<input id="f" type="file" accept="image/*" hidden></label>
+<button class="g" onclick="cfgKey()">Clave IA</button><button class="g" onclick="exportar()">Exportar copia</button><label class="btn g">Importar copia<input id="imp" type="file" accept=".json" hidden></label><div id="boards"></div>
+<p style="font-size:12px;color:#555">Flujo: 1 Foto → 2 IA detecta (si pegaste tu clave) → 3 Revisar y verificar → 4 Escanear con AR.<br>1) Sube una foto frontal del tablero. 2) Marca sus componentes. 3) Escanea el tablero real.</p></div>
+<div id="edit" class="v"><button class="g" onclick="home()">← Volver</button><button class="o" onclick="ia()">Detectar con IA</button>
+<button onclick="todo()">Marcar todo verificado</button><button class="o" onclick="sig()">Siguiente sin verificar</button><button onclick="scan(cur)">Escanear</button><p id="est" style="font-weight:bold;margin:6px 0"></p><button class="g" onclick="informe(cur)">Informe</button>
+<p style="font-size:12px">Toca la foto sobre un componente para agregarlo. Naranja = verificar · Verde = verificado.</p>
+<div id="pic"><img id="im"></div><div id="cl"></div></div>
+<div id="frm"><b>Componente</b><input id="n" placeholder="Nombre (ej. Contactor K1)"><input id="t" placeholder="Tipo (contactor, relé, breaker…)">
+<input id="mo" placeholder="Modelo (ej. NC1-3-25Z-10-24)"><input id="no" placeholder="Notas / tensión / función"><input id="ma" placeholder="Enlace manual PDF (opcional)"><input id="we" placeholder="Enlace página fabricante (opcional)">
+<label><input type="checkbox" id="vv" style="width:auto"> Verificado con la placa</label><br><button onclick="saveC()">Guardar</button><button class="r" onclick="delC()">Borrar</button><button class="g" onclick="$('#frm').style.display='none'">Cerrar</button></div>
+<div id="ar" style="display:none"></div><button id="top" class="g" onclick="location.reload()">← Salir</button>
+<div id="ficha"></div><div id="rep"></div>
+<script>
+const $=s=>document.querySelector(s),esc=s=>String(s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const db=new Promise(r=>{const q=indexedDB.open('artab',1);q.onupgradeneeded=()=>q.result.createObjectStore('b',{keyPath:'id'});q.onsuccess=()=>r(q.result)});
+const tx=async(m,f)=>{const d=await db;return new Promise((ok,no)=>{const t=d.transaction('b',m),q=f(t.objectStore('b'));t.oncomplete=()=>ok(q.result);t.onerror=()=>no(t.error)})};
+const all=()=>tx('readonly',s=>s.getAll()),put=b=>tx('readwrite',s=>s.put(b)),del=id=>tx('readwrite',s=>s.delete(id));
+let cur,ci=-1;const msg=t=>{const m=$('#msg');m.textContent=t;m.style.display=t?'block':'none'};
+const show=v=>document.querySelectorAll('.v').forEach(e=>e.classList.toggle('on',e.id==v));
+const loadImg=u=>new Promise(r=>{const i=new Image();i.onload=()=>r(i);i.src=u});
+async function home(){show('list');const L=await all();$('#boards').innerHTML=L.map(b=>`<div class="card"><b>${esc(b.name)}</b> · ${b.comps.length} componentes<br><button onclick="open_(${b.id})">Editar</button><button class="o" onclick="open_(${b.id},1)">Escanear</button><button class="r" onclick="borrar(${b.id})">Borrar</button></div>`).join('')||'<p>Aún no hay tableros.</p>'}
+async function open_(id,s){cur=(await all()).find(b=>b.id==id);s?scan(cur):edit(cur)}
+async function borrar(id){if(confirm('¿Borrar este tablero?')){await del(id);home()}}
+$('#f').onchange=async e=>{const f=e.target.files[0];if(!f)return;const nm=prompt('Nombre del tablero','Tablero 1');if(!nm)return;
+ try{msg('Preparando foto…');const im=await loadImg(URL.createObjectURL(f)),k=Math.min(1,1000/Math.max(im.width,im.height)),c=document.createElement('canvas');
+ c.width=im.width*k;c.height=im.height*k;c.getContext('2d').drawImage(im,0,0,c.width,c.height);const img=c.toDataURL('image/jpeg',.85);
+ const comp=new MINDAR.IMAGE.Compiler();await comp.compileImageTargets([await loadImg(img)],p=>msg('Compilando AR… '+Math.round(p)+'%'));
+ const mind=await comp.exportData();cur={id:Date.now(),name:nm,img,w:c.width,h:c.height,mind,comps:[]};await put(cur);msg('');edit(cur);if(localStorage.gk)ia()}catch(x){msg('');alert('Error: '+x.message)}};
+function edit(b){cur=b;show('edit');$('#im').src=b.img;draw()}
+function draw(){const nv=cur.comps.filter(c=>c.v).length;$('#est').textContent=`Paso 3 · Revisar: ${nv} de ${cur.comps.length} verificados`;$('#pic').querySelectorAll('.m').forEach(e=>e.remove());cur.comps.forEach((c,i)=>{const m=document.createElement('div');m.className='m';m.textContent=i+1;m.style.cssText+=`left:${c.x*100}%;top:${c.y*100}%;background:${c.v?'#2E9E5B':'#F28C28'}`;m.onclick=ev=>{ev.stopPropagation();fc(i)};$('#pic').appendChild(m)});
+ $('#cl').innerHTML=cur.comps.map((c,i)=>`<div class="card">${i+1}. ${esc(c.n)} ${c.modelo?'· '+esc(c.modelo):''} ${c.v?'✔':'(verificar)'}</div>`).join('')}
+$('#pic').onclick=e=>{const r=$('#im').getBoundingClientRect();cur.comps.push({n:'',tipo:'',modelo:'',notas:'',manual:'',web:'',x:(e.clientX-r.left)/r.width,y:(e.clientY-r.top)/r.height,v:1});fc(cur.comps.length-1)};
+function fc(i){ci=i;const c=cur.comps[i];$('#n').value=c.n;$('#t').value=c.tipo;$('#mo').value=c.modelo;$('#no').value=c.notas||'';$('#ma').value=c.manual;$('#we').value=c.web;$('#vv').checked=!!c.v;$('#frm').style.display='block'}
+async function saveC(){const c=cur.comps[ci];Object.assign(c,{n:$('#n').value||'Componente',tipo:$('#t').value,modelo:$('#mo').value,notas:$('#no').value,manual:$('#ma').value,web:$('#we').value,v:$('#vv').checked?1:0});await put(cur);$('#frm').style.display='none';draw()}
+async function delC(){cur.comps.splice(ci,1);await put(cur);$('#frm').style.display='none';draw()}
+async function todo(){cur.comps.forEach(c=>c.v=1);await put(cur);draw()}
+function sig(){const i=cur.comps.findIndex(c=>!c.v);i<0?alert('Todo verificado. Ya puedes escanear.'):fc(i)}
+async function exportar(){const L=(await all()).map(({mind,...b})=>b),a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(L)],{type:'application/json'}));a.download='ar-tablero-copia.json';a.click()}
+$('#imp').onchange=async e=>{try{const L=JSON.parse(await e.target.files[0].text());for(const b of L){msg('Importando '+b.name+'…');const c=new MINDAR.IMAGE.Compiler();await c.compileImageTargets([await loadImg(b.img)],p=>msg('Compilando '+Math.round(p)+'%'));b.mind=await c.exportData();await put(b)}msg('');home()}catch(x){msg('');alert('Error: '+x.message)}};
+function cfgKey(){const k=prompt('Clave de Gemini (queda solo en este celular). Vacío = borrar',localStorage.gk||'');if(k!==null){k?localStorage.gk=k:localStorage.removeItem('gk')}}
+async function gem(parts,json){const k=localStorage.gk||prompt('Pega tu clave de Gemini (queda solo en este celular)');if(!k)throw new Error('sin clave');localStorage.gk=k;
+ for(const m of ['gemini-2.5-flash','gemini-2.0-flash']){const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`,{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':k},body:JSON.stringify({contents:[{parts}],generationConfig:{responseMimeType:json?'application/json':'text/plain'}})});
+ const j=await r.json();if(r.ok)return j.candidates[0].content.parts[0].text;if(r.status==404)continue;throw new Error(j.error?.message||r.status)}throw new Error('modelo no disponible: cambia el nombre en el código')}
+async function ia(){try{msg('Detectando con IA…');const t=await gem([{text:'Eres técnico electricista. Detecta los componentes de este tablero. Responde solo JSON: lista de {n,tipo,modelo (solo si se lee en la etiqueta, si no ""),box_2d:[ymin,xmin,ymax,xmax] escala 0-1000}.'},{inline_data:{mime_type:'image/jpeg',data:cur.img.split(',')[1]}}].concat([]),1);
+ JSON.parse(t).forEach(o=>{const[a,b,c,d]=o.box_2d;cur.comps.push({n:o.n,tipo:o.tipo||'',modelo:o.modelo||'',notas:'',manual:'',web:'',x:(b+d)/2000,y:(a+c)/2000,v:0})});await put(cur);draw()}catch(e){alert('IA: '+e.message+'\nPuedes marcar los componentes a mano.')}msg('')}
+function scan(b){cur=b;document.querySelectorAll('.v').forEach(e=>e.classList.remove('on'));$('#ar').style.display='block';$('#top').style.display='block';const u=URL.createObjectURL(new Blob([b.mind])),r=b.h/b.w;
+ const E=b.comps.map((c,i)=>`<a-entity position="${(c.x-.5).toFixed(3)} ${((.5-c.y)*r).toFixed(3)} 0.02"><a-circle class="clk" data-i="${i}" radius="0.04" color="${c.v?'#2E9E5B':'#F28C28'}"><a-text value="${i+1}" align="center" color="#fff" width="0.5" position="0 0 0.01"></a-text></a-circle><a-text value="${esc(c.n)}" align="center" color="#fff" width="0.7" position="0 -0.07 0.01"></a-text></a-entity>`).join('');
+ $('#ar').innerHTML=`<a-scene mindar-image="imageTargetSrc:${u};uiScanning:yes;uiLoading:yes" color-space="sRGB" vr-mode-ui="enabled:false" device-orientation-permission-ui="enabled:false"><a-camera position="0 0 0" look-controls="enabled:false" cursor="fuse:false;rayOrigin:mouse" raycaster="far:10000;objects:.clk"></a-camera><a-entity mindar-image-target="targetIndex:0">${E}</a-entity></a-scene>`;
+ $('#ar').querySelectorAll('.clk').forEach(el=>el.addEventListener('click',()=>ficha(+el.dataset.i)))}
+function ficha(i){const c=cur.comps[i],q=encodeURIComponent((c.modelo||c.n)+' ');const f=$('#ficha');f.style.display='block';
+ f.innerHTML=`<b style="font-size:17px">${i+1}. ${esc(c.n)}</b> ${c.v?'':'<span style="color:#F28C28">(verificar)</span>'}<br>Tipo: ${esc(c.tipo)||'–'}<br>Modelo: ${esc(c.modelo)||'–'}<br>${esc(c.notas)}<br>
+ <a class="btn" target="_blank" href="${esc(c.manual)||'https://www.google.com/search?q='+q+'manual+pdf'}">Manual PDF</a><a class="btn" target="_blank" href="${esc(c.web)||'https://www.google.com/search?q='+q+'ficha+técnica'}">Fabricante</a>
+ <button class="o" onclick="ask(${i})">Preguntar a la IA</button><button class="g" onclick="$('#ficha').style.display='none'">Cerrar</button><div id="ans" style="margin-top:8px;font-size:13px"></div>`}
+async function ask(i){const c=cur.comps[i],q=prompt('Pregunta',`¿Para qué sirve ${c.n} y qué precauciones debo tener?`);if(!q)return;$('#ans').textContent='Consultando…';
+ try{const im=await loadImg(cur.img),W=im.width,H=im.height,s=Math.min(W,H)*.3,cv=document.createElement('canvas');cv.width=cv.height=400;cv.getContext('2d').drawImage(im,c.x*W-s/2,c.y*H-s/2,s,s,0,0,400,400);
+ const t=await gem([{text:`Componente de tablero eléctrico: ${c.n} ${c.modelo}. ${q} Responde en español, breve y con precauciones de seguridad.`},{inline_data:{mime_type:'image/jpeg',data:cv.toDataURL('image/jpeg',.8).split(',')[1]}}]);$('#ans').innerHTML=esc(t).replace(/\n/g,'<br>')+'<br><i>La IA puede errar: confirmar con el manual.</i>'}catch(e){$('#ans').textContent='Error: '+e.message}}
+function informe(b){$('#rep').innerHTML=`<h2>Informe del tablero: ${esc(b.name)}</h2><p>${new Date().toLocaleDateString()}</p><img src="${b.img}" style="max-width:60%"><table><tr><th>N°</th><th>Componente</th><th>Tipo</th><th>Modelo</th><th>Estado</th></tr>${b.comps.map((c,i)=>`<tr><td>${i+1}</td><td>${esc(c.n)}</td><td>${esc(c.tipo)}</td><td>${esc(c.modelo)}</td><td>${c.v?'Verificado':'Por verificar'}</td></tr>`).join('')}</table>`;print()}
+if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js');home();
+</script></body></html>
